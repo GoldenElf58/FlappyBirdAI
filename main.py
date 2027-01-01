@@ -22,7 +22,8 @@ class Obj:
         self.width = 50  # Object width
         self.height = 50  # Object height
         self.color = (255, 255, 255)  # Object color (white)
-        self.hitbox = pygame.Rect(self.x, self.y, self.width, self.height)  # Object hitbox for collision detection
+        self.hitbox = pygame.Rect(self.x, self.y, self.width,
+                                  self.height)  # Object hitbox for collision detection
 
     # Methods to update object's position and draw it on the screen
     def setx(self, x):
@@ -76,8 +77,13 @@ class Pipe(Obj):
         self.reset_pipe()  # Initialize pipe position and velocity
 
     # Methods specific to pipe behavior and collision detection
-    def reset_pipe(self):
-        self.y = random.randrange(20 + self.gap, height - 20)
+    def reset_pipe(self, other_pipe=None):
+        if other_pipe is None:
+            self.y = random.randrange(20 + self.gap, height - 20)
+        else:
+            max_change = int(150 * 15 / -self.speed)
+            self.y = random.randrange(max(20 + self.gap, other_pipe.y - max_change),
+                                      min(height - self.gap - 20, other_pipe.y + max_change))
         self.xv = self.speed * speed  # Move pipes leftward
         self.update_bounds()
 
@@ -89,13 +95,15 @@ class Pipe(Obj):
         self.top = pygame.Rect(self.x, self.y - self.height - self.gap, self.width, self.height)
         self.bottom = pygame.Rect(self.x, self.y, self.width, self.height)
 
-    def update_pos(self):
+    def update_pos(self, other_pipe: Pipe | None = None):
+        global SCORE
+        self.speed = -2 * (1.005 ** SCORE)
+        self.xv = self.speed * speed
+        other_x = other_pipe.x if other_pipe is not None else 0
         if self.x + self.width < 0:  # Reset pipe when it moves off-screen
-            global SCORE
             SCORE += 1  # Increment score when a pipe is passed
-            self.speed *= 1.005
-            self.x = random.randrange(width + 50, width + 150)
-            self.reset_pipe()
+            self.x = random.randrange(int(other_x + width + 50), int(other_x + width + 150))
+            self.reset_pipe(other_pipe)
         super().update_pos()
         self.update_bounds()
 
@@ -112,7 +120,7 @@ class Bird(Obj):
         self.height = 25  # Height
         self.width = 25  # Width
         self.gravity = 0.5 * speed  # Gravity effect on the bird
-        self.color = (255, 0, 0, 180)  # Bird color (red)
+        self.color = (random.randint(0, 255), random.randint(0, 255), random.randint(0, 255), 90)
         self.jumpStrength = -9 * speed  # Upward velocity on jump
         self.ai = AI(net)  # Associate an AI with the bird
         self.alive = True  # Is the bird alive?
@@ -139,10 +147,13 @@ class Bird(Obj):
         self.update_pos()
         self.check_alive(pipes)
 
-    def jump_ai(self, pipe_pos):
+    def jump_ai(self, speed, pipe_pos):
         # Generate input for AI based on bird's state and pipes
-        pos = [self.y, self.yv, pipe_pos[0], pipe_pos[1]]
-        for i in range(4 - len(pos)):
+        if pipe_pos[0] < pipe_pos[2]:
+            pos = [self.y, self.yv, speed, pipe_pos[0], pipe_pos[1], pipe_pos[2], pipe_pos[3]]
+        else:
+            pos = [self.y, self.yv, speed, pipe_pos[2], pipe_pos[3], pipe_pos[0], pipe_pos[1]]
+        for i in range(6 - len(pos)):
             pos.append(0)  # Pad input if needed
         return self.ai.run(*pos)  # Decide whether to jump based on AI
 
@@ -172,9 +183,8 @@ class AI:
             self.w2 = net.w2
 
     # Methods for running the AI, making decisions, and adjusting weights
-    def run(self, y, yv, px, py):
+    def run(self, *inpts):
         # Generate AI decision based on current state
-        inpts = [y, yv, px, py]
         for i, n in enumerate(inpts):
             self.n1[i] = n
         for i, n in enumerate(self.n2):
@@ -194,7 +204,8 @@ class AI:
         for i, ws in enumerate(self.w1):
             for j, w in enumerate(ws):
                 if random.random() < .1 / (score / 50 if score > 1 else 1):
-                    self.w1[i][j] = w + random.uniform(-1.0, 1.0) / (math.log2(score) if score > 1 else 1)
+                    self.w1[i][j] = (w + random.uniform(-1.0, 1.0) /
+                                     (math.log2(score) if score > 1 else 1))
         for i, ws in enumerate(self.w2):
             for j, w in enumerate(ws):
                 if random.random() < .1 / (score / 50 if score > 1 else 1):
@@ -222,10 +233,10 @@ pygame.init()
 size = width, height = 480, 480  # Window dimensions
 screen = pygame.display.set_mode(size)
 pygame.font.init()  # Initialize font module
-font = pygame.font.Font(None, 36)  # Default font for displaying text
+font = pygame.font.Font(None, 30)  # Default font for displaying text
 clock = pygame.time.Clock()  # Clock for controlling frame rate
-inputs = 4  # Number of input signals to AI
-nodes = 3  # Number of nodes in the hidden layer of AI
+inputs = 7  # Number of input signals to AI
+nodes = 5  # Number of nodes in the hidden layer of AI
 outputs = 1  # Number of output signals from AI
 
 speed = 1
@@ -243,13 +254,15 @@ def main():
     # alive = True  # Global alive flag (not currently used)
     # fpss = []  # FPS storage for performance tracking (not currently used)
     ais = [None for _ in range(n_ais)]  # List of AI instances
-    wait = 1_000  # Initial wait time for simulation start
+    wait = 9_999_999  # Initial wait time for simulation start
     use_pipes = True  # Flag to control pipe usage in the game
     b = True  # Flag for random bird start positions
     infinite = False  # Flag for infinite game mode
     score_stop = 100
+    max_score = 0
     speed = 1
     t = 0
+    pause = False
 
     # Game loop for updating positions, handling events, and drawing objects
     # LI = 0  # Last iteration counter (not currently used)
@@ -259,29 +272,34 @@ def main():
         try:
             # Initialize birds with or without random Y positions based on the 'b' flag
             if b:
-                birds = [Bird(50, random.randrange(50, height + 50), ai) for i, ai in enumerate(ais)]
+                birds = [Bird(50, random.randrange(50, height + 50), ai) for i, ai in
+                         enumerate(ais)]
             else:
                 birds = [Bird(50, height / 2, ai) for i, ai in enumerate(ais)]
 
             # Initialize pipes based on the 'use_pipes' flag
             if use_pipes:
-                pipes = [Pipe(width + 100)]
+                pipes = [Pipe(width + 100), Pipe(2 * width + 200)]
             else:
                 pipes = []
 
             # Reset counters and flags for the current iteration
             alives = 0
-            SCORE = max(0, score_stop - 300)
+            SCORE = min(max(0, score_stop - 200), max(0, max_score - 150))
             t = 0
             survivors = 0
-            pipes[0].speed = -2 * (1.005 ** SCORE)
+            for pipe in pipes:
+                pipe.speed = -2 * (1.005 ** SCORE)
             while alives < n_ais:
                 t += 1  # Increment time counter
+                SCORE = max(SCORE, min(max(0, score_stop - 200), max(0, max_score - 150)))
                 # End simulation after 1000 time steps if 'infinite' flag is not set
                 if SCORE >= score_stop and not infinite:
                     for bird in birds:
                         if bird.alive: survivors += 1
                         bird.alive = False
+
+                max_score = max(max_score, SCORE)
 
                 # Control game speed based on 'wait' flag
                 if SCORE < wait:
@@ -313,11 +331,30 @@ def main():
                             infinite = not infinite
                             print(f"Infinite: {infinite}")
                         elif event.key == pygame.K_w:
-                            wait = score_stop - 100
+                            wait = max_score - 75
                             print(f"Wait: {wait}")
                         elif event.key == pygame.K_SPACE:
                             for bird in birds:
                                 bird.alive = False
+                        elif event.key == pygame.K_k:
+                            pause = not pause
+
+                if pause:
+                    screen.fill((16, 64, 128))  # Clear screen
+                    for bird in birds:
+                        if bird.alive: bird.draw()
+                    for pipe in pipes:
+                        pipe.draw()
+                    # Display score and alive bird count
+                    score_text = font.render(f'Pipes Passed: {SCORE}', True,
+                                             (255, 255, 255))
+                    deaths_text = font.render(f'Deaths: {alives}/100', True,
+                                              (255, 255, 255))
+                    screen.blit(score_text, (width / 2 - score_text.width / 2, 25))
+                    screen.blit(deaths_text, (width / 2 - deaths_text.width / 2, 25
+                                              + font.get_linesize() * 1.15))
+                    pygame.display.flip()  # Update display
+                    continue
 
                 # Drawing and updating game objects
                 if SCORE >= wait:
@@ -325,8 +362,8 @@ def main():
 
                 pipe_pos = []  # List for storing pipe positions
                 alives = 0  # Counter for alive birds
-                for pipe in pipes:
-                    pipe.update_pos()  # Update and draw pipes
+                for i, pipe in enumerate(pipes):
+                    pipe.update_pos(pipes[i - 1])  # Update and draw pipes
                     if SCORE >= wait:
                         pipe.draw()
                     pipe_pos.append(pipe.x)
@@ -334,9 +371,9 @@ def main():
                 for bird in birds:
                     # Make AI-controlled jump decisions
                     if bird.alive:
-                        if pipe_pos == [] and bird.jump_ai([0, 0]):
+                        if pipe_pos == [] and bird.jump_ai(pipes[0].speed, [0, 0, 0, 0]):
                             bird.jump()
-                        elif bird.jump_ai(pipe_pos):
+                        elif bird.jump_ai(pipes[0].speed, pipe_pos):
                             bird.jump()
                         bird.update(pipes)  # Update bird position
                         if SCORE >= wait:
@@ -345,8 +382,13 @@ def main():
                         alives += 1
                 if SCORE >= wait:
                     # Display score and alive bird count
-                    score_text = font.render(f'{SCORE, alives}', True, (255, 255, 255))
-                    screen.blit(score_text, (width / 2, 25))
+                    score_text = font.render(f'Pipes Passed: {SCORE}', True,
+                                             (255, 255, 255))
+                    deaths_text = font.render(f'Deaths: {alives}/100', True,
+                                              (255, 255, 255))
+                    screen.blit(score_text, (width / 2 - score_text.width / 2, 25))
+                    screen.blit(deaths_text, (width / 2 - deaths_text.width / 2, 25
+                                              + font.get_linesize() * 1.15))
                     pygame.display.flip()  # Update display
 
                 # End the current simulation run if all birds are dead
@@ -382,7 +424,7 @@ def main():
                     print(f'Score: {SCORE}')
                     if not infinite and SCORE >= score_stop: print(f'Survivors: {survivors}')
                     if survivors > 3: score_stop += 100
-                    wait = max(200, min(score_stop - 100, SCORE))
+                    # wait = max(200, min(max_score - 75, SCORE))
                     print(f'Generation: {generation}')
                     print()
                 if n > 100:  # Reset flags and advance the simulation mode after 100 generations
